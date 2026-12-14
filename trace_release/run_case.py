@@ -60,7 +60,8 @@ def capture(args, out):
     err = out/"stderr.txt"
     stdout = out/"stdout.txt"
     launcher = "SingleJUnit3Launcher" if args.junit3 else "SingleJUnitLauncher"
-    cmd = [args.java, "-verbose:class", "-Djava.awt.headless=true", "-Duser.language=en",
+    project = args.case.partition("-")[0]
+    cmd = [args.java, f"-Dtrace2code.project={project}", "-verbose:class", "-Djava.awt.headless=true", "-Duser.language=en",
            "-Duser.country=US", "-Duser.variant=", "-Dtrace2code.p39.asyncQueue=true",
            "-Dtrace2code.p39.queueCapacity=32768", "-Dtrace2code.p39.serializerWorkers=3",
            "-Djava.io.tmpdir="+str(out), "-cp", os.pathsep.join((str(jar), args.classpath)),

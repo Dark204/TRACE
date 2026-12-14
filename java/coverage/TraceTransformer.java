@@ -33,6 +33,7 @@ import org.objectweb.asm.Type;
  */
 public final class TraceTransformer implements ClassFileTransformer {
     private static final String RUNTIME = "trace2code/auto/TraceRuntime";
+    private static final String PROJECT = System.getProperty("trace2code.project", "");
     private static int transformedClasses;
 
     @Override
@@ -81,8 +82,45 @@ public final class TraceTransformer implements ClassFileTransformer {
                     || className.startsWith("org/joda/time/")
                     || className.startsWith("com/google/javascript/")
                     || className.startsWith("com/google/debugging/sourcemap/")
-                    || className.startsWith("org/apache/commons/cli/"))
+                    || matchesProjectPackage(className))
                 && !className.contains("/junit/");
+    }
+
+    // Keep the additional packages specific to the project under test.
+    // For example, Mockito and Gson can be dependencies of other projects.
+    private static boolean matchesProjectPackage(String name) {
+        switch (PROJECT) {
+            case "Cli":
+                return name.startsWith("org/apache/commons/cli/")
+                        || name.startsWith("org/apache/commons/cli2/");
+            case "Codec":
+                return name.startsWith("org/apache/commons/codec/");
+            case "Collections":
+                return name.startsWith("org/apache/commons/collections/")
+                        || name.startsWith("org/apache/commons/collections4/");
+            case "Compress":
+                return name.startsWith("org/apache/commons/compress/");
+            case "Csv":
+                return name.startsWith("org/apache/commons/csv/");
+            case "Gson":
+                return name.startsWith("com/google/gson/");
+            case "JacksonCore":
+                return name.startsWith("com/fasterxml/jackson/core/")
+                        || name.startsWith("org/codehaus/jackson/");
+            case "JacksonDatabind":
+                return name.startsWith("com/fasterxml/jackson/databind/")
+                        || name.startsWith("org/codehaus/jackson/map/");
+            case "JacksonXml":
+                return name.startsWith("com/fasterxml/jackson/dataformat/xml/");
+            case "Jsoup":
+                return name.startsWith("org/jsoup/");
+            case "JxPath":
+                return name.startsWith("org/apache/commons/jxpath/");
+            case "Mockito":
+                return name.startsWith("org/mockito/");
+            default:
+                return PROJECT.isEmpty() && name.startsWith("org/apache/commons/cli/");
+        }
     }
 
     /**

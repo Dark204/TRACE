@@ -3,6 +3,7 @@ package trace2code.auto;
 import java.util.Enumeration;
 
 import junit.framework.Test;
+import junit.framework.TestCase;
 import junit.framework.TestFailure;
 import junit.framework.TestResult;
 import junit.framework.TestSuite;
@@ -17,7 +18,7 @@ public final class SingleJUnit3Launcher {
             throw new IllegalArgumentException("usage: class method");
         }
         String testId = args[0] + "::" + args[1];
-        Class<?> testClass = Class.forName(args[0]);
+        Class<? extends TestCase> testClass = Class.forName(args[0]).asSubclass(TestCase.class);
         Test test = TestSuite.createTest(testClass, args[1]);
         TestResult result = new TestResult();
         long started = System.nanoTime();
