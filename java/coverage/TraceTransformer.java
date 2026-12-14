@@ -348,13 +348,39 @@ public final class TraceTransformer implements ClassFileTransformer {
 
         @Override
         public void visitInsn(int opcode) {
-            if (opcode == Opcodes.IRETURN || opcode == Opcodes.LRETURN
-                    || opcode == Opcodes.FRETURN || opcode == Opcodes.DRETURN
-                    || opcode == Opcodes.ARETURN || opcode == Opcodes.RETURN) {
+            if (opcode == Opcodes.IRETURN || opcode == Opcodes.FRETURN
+                    || opcode == Opcodes.ARETURN) {
+                super.visitInsn(Opcodes.DUP);
+                boxOnTop(Type.getReturnType(descriptor));
+                super.visitMethodInsn(Opcodes.INVOKESTATIC, RUNTIME,
+                        "exitReturn", "(Ljava/lang/Object;)V");
+            } else if (opcode == Opcodes.LRETURN || opcode == Opcodes.DRETURN) {
+                super.visitInsn(Opcodes.DUP2);
+                boxOnTop(Type.getReturnType(descriptor));
+                super.visitMethodInsn(Opcodes.INVOKESTATIC, RUNTIME,
+                        "exitReturn", "(Ljava/lang/Object;)V");
+            } else if (opcode == Opcodes.RETURN) {
                 super.visitMethodInsn(Opcodes.INVOKESTATIC, RUNTIME,
                         "exitReturn", "()V");
             }
             super.visitInsn(opcode);
+        }
+
+        private void boxOnTop(Type type) {
+            String owner;
+            String descriptor;
+            switch (type.getSort()) {
+                case Type.BOOLEAN: owner = "java/lang/Boolean"; descriptor = "(Z)Ljava/lang/Boolean;"; break;
+                case Type.BYTE: owner = "java/lang/Byte"; descriptor = "(B)Ljava/lang/Byte;"; break;
+                case Type.CHAR: owner = "java/lang/Character"; descriptor = "(C)Ljava/lang/Character;"; break;
+                case Type.SHORT: owner = "java/lang/Short"; descriptor = "(S)Ljava/lang/Short;"; break;
+                case Type.INT: owner = "java/lang/Integer"; descriptor = "(I)Ljava/lang/Integer;"; break;
+                case Type.LONG: owner = "java/lang/Long"; descriptor = "(J)Ljava/lang/Long;"; break;
+                case Type.FLOAT: owner = "java/lang/Float"; descriptor = "(F)Ljava/lang/Float;"; break;
+                case Type.DOUBLE: owner = "java/lang/Double"; descriptor = "(D)Ljava/lang/Double;"; break;
+                default: return;
+            }
+            super.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "valueOf", descriptor);
         }
 
         @Override

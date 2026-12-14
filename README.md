@@ -17,11 +17,14 @@ python -B -m trace_release.run_case --case Cli-37 \
 
 Point the arguments at the compiled buggy revision, the source defining the official triggering test, the official trigger list, and the model snapshots. Build `CASE_CLASSPATH` from absolute paths to production classes, test classes, ASM, JUnit and project dependencies. The output directory must not exist. Use `--help` for JDK, JUnit and trigger selection.
 
+The final ordering is in `rankings.json` under `ranks.TRACE`.
+
 ## Evaluate locally
 
 ```sh
 python -m pip install -r requirements-tables.txt
 python -B -m trace_release.tables --main-table
+python -B -m trace_release.tables --generalization
 ```
 
 See [data sources](data/SOURCES.md) for provenance.

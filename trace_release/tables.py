@@ -1,5 +1,6 @@
 """Verify per-case data and evaluate the released rankings locally."""
 import argparse
+import csv
 import gzip
 import hashlib
 import json
@@ -52,32 +53,71 @@ def verified_cases():
     assert {p.name for p in (DATA / "rankings").iterdir()} == {f"{r}.json.gz" for r in seal["rankings"]}
 
 
+def current_rows():
+    archive = {r["case"]:r for r in verified_cases()}
+    main, other, seen = [], [], set()
+    with (DATA/"top5.csv").open(encoding="ascii",newline="") as f:
+        for item in csv.DictReader(f):
+            case = item.pop("case")
+            if case in seen or not item["Pointwise"] or not item["TRACE"]:
+                raise ValueError(f"Duplicate or incomplete ranks for {case}")
+            seen.add(case)
+            if any(v not in ("","0","1","2","3","4","5") for v in item.values()):
+                raise ValueError(f"Invalid top-five rank for {case}")
+            ranks = {k:int(v) or None for k,v in item.items() if v}
+            if case in archive:
+                row = archive[case]
+                row["TRACE"] = ranks.pop("TRACE")
+                row["Pointwise"] = ranks.pop("Pointwise")
+                row["baselines"].update(ranks)
+                main.append(row)
+            else:
+                other.append(dict(case=case,**ranks))
+    if len(main)!=len(archive) or len(other)!=186:
+        raise ValueError("Incomplete case roster")
+    return main,other
+
+
+def main_table(rows):
+    common = ("BoostN","Ochiai","SBIR","FlexFL_Agent4SR","FlexFL_All")
+    runs = ("AutoFL_GPT35_R1","AutoFL_GPT35_R5","AutoFL_GPT4_R1","AutoFL_GPT4_R2",
+            "AutoFL_LLMTest_R5","SoapFL","MemFL")
+    panels = {}
+    for n,selector,extra in ((347,None,()),(252,"AutoFL_GPT4_R2",runs),
+                             (177,"LLM4FL",("SoapFL","LLM4FL"))):
+        group = [dict(TRACE=r["TRACE"],**r["baselines"]) for r in rows
+                 if selector is None or selector in r["baselines"]]
+        if len(group)!=n:
+            raise ValueError(f"Unexpected panel size for {selector}")
+        panels[str(n)] = {key:summarize(group,key) for key in (*common,*extra,"TRACE")}
+    return panels
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--check", action="store_true", help="verify the data without printing metrics")
-    cli.add_argument("--main-table", action="store_true", help="emit all Table III metrics for the two shared bug rosters")
+    flags = cli.add_mutually_exclusive_group()
+    flags.add_argument("--check", action="store_true", help="check the archived rankings and the current case rosters")
+    flags.add_argument("--main-table", action="store_true", help="report all three main comparisons")
+    flags.add_argument("--generalization", action="store_true", help="report the 186 additional bugs")
     args = cli.parse_args()
-    rows = list(verified_cases())
+    rows,other = current_rows()
     if args.check:
-        print(f"Verified {len(rows)} cases.")
+        main_table(rows)
+        print(f"Checked {len(rows)} main cases and {len(other)} generalization cases.")
         return
     if args.main_table:
-        panels = {}
-        for title, group in (("347", rows), ("252", [r for r in rows if "AutoFL_GPT4_R2" in r["baselines"]])):
-            assert len(group) == int(title)
-            keys = set.intersection(*(set(r["baselines"]) for r in group))
-            panels[title] = {"TRACE": summarize(group, "e")}
-            for key in sorted(keys):
-                panels[title][key] = summarize([{"rank": r["baselines"][key]} for r in group], "rank")
-        print(json.dumps(panels, indent=2))
+        print(json.dumps(main_table(rows),indent=2))
         return
-    metrics = {a: summarize(rows, a) for a in ARMS}
+    if args.generalization:
+        print(json.dumps({k:summarize(other,k) for k in ("Pointwise","TRACE")},indent=2))
+        return
+    metrics = {a: summarize(rows, a) for a in ("TRACE","Pointwise",*ARMS)}
     comparisons = {}
     for baseline in sorted({m for r in rows for m in r["baselines"]}):
         paired_rows = [{**r, "rival": r["baselines"][baseline]} for r in rows if baseline in r["baselines"]]
-        comparisons[baseline] = dict(trace=summarize(paired_rows, "e"),
+        comparisons[baseline] = dict(trace=summarize(paired_rows, "TRACE"),
                                      baseline=summarize(paired_rows, "rival"),
-                                     paired=paired(paired_rows, "e", "rival"))
+                                     paired=paired(paired_rows, "TRACE", "rival"))
     print(json.dumps(dict(trace=metrics, comparisons=comparisons), indent=2))
 
 

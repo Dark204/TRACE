@@ -146,15 +146,25 @@ public final class TraceRuntime {
                 NEXT_ORDINAL.getAndIncrement(), className, methodName, descriptor,
                 file, line, returnType, Thread.currentThread().getId(), stack.size(),
                 parentSymbol, System.nanoTime());
+        span.parentOrdinal = stack.isEmpty() ? -1L : stack.peek().ordinal;
         stack.push(span);
     }
 
     public static void exitReturn() {
+        finishReturn(null);
+    }
+
+    public static void exitReturn(Object value) {
+        finishReturn(summarizeValue(value));
+    }
+
+    private static void finishReturn(String summary) {
         Deque<Span> stack = STACKS.get();
         if (stack.isEmpty()) {
             return;
         }
         Span span = stack.pop();
+        span.returnSummary = summary;
         record(Event.returned(span, elapsed(span)));
     }
 
@@ -1003,6 +1013,8 @@ public final class TraceRuntime {
     }
 
     private static final class Span {
+        private long parentOrdinal;
+        private String returnSummary;
         private final long ordinal;
         private final String className;
         private final String methodName;
@@ -1068,11 +1080,89 @@ public final class TraceRuntime {
             result.append(",\"depth\":").append(span.depth);
             result.append(",\"duration_ns\":").append(durationNs);
             result.append(",\"outcome\":").append(jsonString(outcome));
+            result.append(",\"parent_ordinal\":").append(span.parentOrdinal);
+            if (span.returnSummary != null) {
+                result.append(",\"return_value_summary\":").append(jsonString(span.returnSummary));
+            }
             result.append(",\"return_type\":").append(jsonString(span.returnType));
             result.append(",\"branch\":").append(jsonString(MASKED_BRANCH));
             result.append(",\"exception\":").append(jsonString(exception));
             result.append("}");
             return result.toString();
+        }
+    }
+
+    private static String summarizeValue(Object value) {
+        if (value == null) {
+            return "null(type=null)";
+        }
+        if (value instanceof String) {
+            String text = (String) value;
+            String hash = digest(text.getBytes(StandardCharsets.UTF_8));
+            if (hash == null) {
+                return null;
+            }
+            return "string(type=java.lang.String;len=" + text.length()
+                    + ";utf8_sha256=" + hash + ')';
+        }
+        if (value instanceof Boolean) {
+            return "boolean(type=java.lang.Boolean;value="
+                    + (((Boolean) value).booleanValue() ? 1 : 0) + ')';
+        }
+        if (value instanceof Byte) {
+            return "byte(type=java.lang.Byte;value=" + ((Byte) value).byteValue() + ')';
+        }
+        if (value instanceof Short) {
+            return "short(type=java.lang.Short;value=" + ((Short) value).shortValue() + ')';
+        }
+        if (value instanceof Integer) {
+            return "int(type=java.lang.Integer;value=" + ((Integer) value).intValue() + ')';
+        }
+        if (value instanceof Long) {
+            return "long(type=java.lang.Long;value=" + ((Long) value).longValue() + ')';
+        }
+        if (value instanceof Float) {
+            float number = ((Float) value).floatValue();
+            int bits = Float.floatToRawIntBits(number);
+            return "float(type=java.lang.Float;" + floatClass(number)
+                    + ";hex=0x" + Integer.toHexString(bits) + ')';
+        }
+        if (value instanceof Double) {
+            double number = ((Double) value).doubleValue();
+            long bits = Double.doubleToRawLongBits(number);
+            return "double(type=java.lang.Double;" + doubleClass(number)
+                    + ";hex=0x" + Long.toHexString(bits) + ')';
+        }
+        if (value instanceof Character) {
+            return "char(type=java.lang.Character;value="
+                    + Integer.toHexString(((Character) value).charValue()) + ')';
+        }
+        return null;
+    }
+
+    private static String floatClass(float value) {
+        if (Float.isNaN(value)) return "special=NaN";
+        if (Float.isInfinite(value)) return value > 0 ? "special=+Inf" : "special=-Inf";
+        return "special=finite";
+    }
+
+    private static String doubleClass(double value) {
+        if (Double.isNaN(value)) return "special=NaN";
+        if (Double.isInfinite(value)) return value > 0 ? "special=+Inf" : "special=-Inf";
+        return "special=finite";
+    }
+
+    private static String digest(byte[] bytes) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] value = digest.digest(bytes);
+            StringBuilder result = new StringBuilder();
+            for (byte item : value) {
+                result.append(String.format("%02x", item & 0xff));
+            }
+            return result.toString();
+        } catch (Throwable error) {
+            return null;
         }
     }
 

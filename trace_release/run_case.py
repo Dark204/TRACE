@@ -1,5 +1,6 @@
 """Run frozen TRACE for one compiled, buggy Java checkout; never reads labels."""
 import argparse
+from collections import Counter, defaultdict
 import gzip
 import hashlib
 import json
@@ -14,6 +15,9 @@ from . import candidate_core as core
 from .classfile import read_class
 from .pointwise import make_plan, ModelRunner, query
 from .source_binding import RevisionBinder
+from .trace_head import rank_case
+from .trace_rank import Failure
+from .ranking import producer
 
 ROOT = Path(__file__).resolve().parents[1]
 TRIGGER = re.compile(r"(?m)^\s*([A-Za-z_$][\w$.]*::[A-Za-z_$][\w$]*)\s*$")
@@ -212,6 +216,32 @@ def retrieve(model_path, bug, mapping, query_views):
     return core.score_vector(names,matrix,vq,candidates)
 
 
+class RunnerScores:
+    """Adapter to the original local Qwen runner. An exact cached scorer can replace this."""
+    def __init__(self,tokenizer,runner):
+        self.tokenizer=tokenizer
+        self.runner=runner
+        self.seen={}
+
+    def ids(self,s):
+        return self.tokenizer(s,add_special_tokens=False)['input_ids']
+
+    def size(self,s):
+        return len(self.ids(s))
+
+    def __call__(self,kind,text):
+        if text in self.seen:
+            return self.seen[text]
+        ids=self.ids(text)
+        if kind!='original' and len(ids)>4096:
+            if kind in ('name','stack','diagnostic','preserve'):
+                return None
+            raise ValueError('prompt exceeds the comparison budget')
+        (score,)=self.runner.infer([dict(ids=ids)])
+        self.seen[text]=score
+        return score
+
+
 def score(model_path, specs):
     import torch
     from transformers import AutoTokenizer, AutoModelForCausalLM
@@ -236,11 +266,13 @@ def score(model_path, specs):
     model.config.use_cache=False
     torch.cuda.synchronize(device)
     runner = ModelRunner(tokenizer,model,device,labels[0][0],labels[1][0])
-    items,meta,lengths = [],[],{}
+    items,meta,lengths,plans = [],[],{},{}
     for s in specs:
         plan = make_plan(tokenizer,s)
         name = s["entity"]
         lengths[name] = plan["code_tokens"]
+        plans[name] = dict(code_tokens=lengths[name],
+                           chunks=[dict(joint_prompt=c["joint_prompt"]) for c in plan["chunks"]])
         if lengths[name]<=0:
             raise ValueError(f"Empty candidate document: {name}")
         for c in plan["chunks"]:
@@ -254,7 +286,7 @@ def score(model_path, specs):
             assert math.isfinite(yes) and math.isfinite(no) and 0<=p<=1
             if name not in best or p>best[name]["rawP"]:  # first max, even for saturated scores
                 best[name]=dict(rawP=p,s=yes-no,L=lengths[name])
-    return best
+    return best,plans,RunnerScores(tokenizer,runner)
 
 
 def ranks(domain, hits, scored):
@@ -265,6 +297,75 @@ def ranks(domain, hits, scored):
         result[arm] = sorted(domain,key=lambda m:(2 if m not in keyed else
                            int(arm in ("e","a") and m not in hits),-keyed.get(m,0.),m))
     return result
+
+
+def execution(path, trigger, values):
+    """Summarize the selected execution and its direct return edges in entry order."""
+    with path.open("rb") as f:
+        opener = gzip.open if f.read(2)==b"\x1f\x8b" else open
+    events = []
+    start = trigger.replace("::", "#")+"("
+    roots = []
+    with opener(path, "rt", encoding="utf-8") as stream:
+        for line in stream:
+            r = json.loads(line)
+            e = r["class"]+"#"+r["method"]+r["descriptor"]
+            if e.startswith(start):
+                roots.append(len(events))
+            events.append((r["ordinal"], e, r.get("parent_symbol","").split("@",1)[0],
+                           r["depth"], r["thread_id"], r.get("outcome",r.get("completion_status","")),
+                           r.get("parent_ordinal"), r.get("return_value_summary")))
+    if len(roots)==1:
+        j = roots[0]
+        depth, thread = events[j][3:5]
+        stop = next((k for k in range(j+1,len(events))
+                     if events[k][4]==thread and events[k][3]<=depth),len(events))
+        events = [events[k] for k in range(j+1,stop) if events[k][4]==thread]
+
+    callers = defaultdict(Counter)
+    spans, last, stats = {}, {}, {}
+    n = 0
+    for i,e,p,d,_,state,parent,value in events:
+        if state=="return":
+            last[parent] = i
+        if e not in values:
+            continue
+        n += 1
+        callers[e][p] += 1
+        row = stats.setdefault(e,[n,0,0,d,0])
+        row[1],row[2],row[3],row[4] = n,row[2]+1,min(row[3],d),row[4]+int(state=="exception")
+        if len(roots)==1:
+            spans[i] = e,value
+    history = dict(trigger=trigger, sum=n, events={e:r+[dict(callers[e])] for e,r in stats.items()})
+    returns = defaultdict(list)
+    for i,e,_,_,_,state,parent,value in events:
+        if state!="return" or value is None or parent not in spans or e not in values:
+            continue
+        host, result = spans[parent]
+        returns[host].append(dict(method=e,site=parent,id=i,last=last[parent]==i,
+                                  equal=result==value,value=value))
+    return history, returns
+
+
+def trace_order(test, fields, specs, scores, plans, hits, initial, events, scorer):
+    values = {e:(v["s"],v["L"]) for e,v in scores.items() if e in hits}
+    if not values:
+        return initial
+    sources = {s["entity"]:s["code_text"] for s in specs if s["entity"] in values}
+    history, returns = execution(events,test,values)
+    q = "Test method: "+test.split("::")[1]+"\n"+query(fields)
+    observed = {"message": fields["observed_error"] or ""}
+    pair = re.search(r"(?im)Expected:\s*([^\n]+)\n\s*Result:\s*([^\n]+)",observed["message"])
+    if pair:
+        observed["pair"] = [s.strip() for s in pair.groups()]
+    direct = {}
+    for host, rows in returns.items():
+        sites = producer.context(q,observed,[host],sources)
+        if sites:
+            direct[host] = [r for r in rows if r["method"] in sites]
+    x = Failure(test,q,values,plans,sources,history=history,observed=observed,
+                returns=direct,fallback=[e for e in initial if e not in values])
+    return rank_case(x,scorer)["order"]
 
 
 def main():
@@ -296,10 +397,13 @@ def main():
     if not specs:
         raise ValueError("P has no pairable candidate")
     save(args.out/"pool.json",dict(semantic_top60=top,pool=pool,pairable=[s["entity"] for s in specs]))
-    scores = score(args.qwen,specs)
+    scores,plans,scorer = score(args.qwen,specs)
     assert scores.keys()=={s["entity"] for s in specs}
     save(args.out/"scores.json",scores)
-    save(args.out/"rankings.json",dict(bug=args.case,nD=len(hits),ranks=ranks(sorted(mapping),hits,scores),truth_loaded=False))
+    initial = ranks(sorted(mapping),hits,scores)
+    order = trace_order(test,fields,specs,scores,plans,hits,initial["e"],args.out/"events.jsonl",scorer)
+    save(args.out/"rankings.json",dict(bug=args.case,nD=len(hits),
+                                       ranks={"TRACE":order,**initial},truth_loaded=False))
 
 
 if __name__=="__main__":

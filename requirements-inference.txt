@@ -1,3 +1,5 @@
 -r requirements-tables.txt
 transformers==4.51.3
 # Install the matching CUDA build of PyTorch separately (see README).
+tree-sitter==0.27.0
+tree-sitter-java==0.23.5
