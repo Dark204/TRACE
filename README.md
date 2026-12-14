@@ -17,6 +17,8 @@ python -B -m trace_release.run_case --case Cli-37 \
 
 Point the arguments at the compiled buggy revision, the source defining the official triggering test, the official trigger list, and the model snapshots. Build `CASE_CLASSPATH` from absolute paths to production classes, test classes, ASM, JUnit and project dependencies. The output directory must not exist. Use `--help` for JDK, JUnit and trigger selection.
 
+For a test with additional source context, pass `--context-dir DIR`. Use the buggy revision's `snippet.json`, `test_snippet.json` and `failing_tests` in the [AutoFL data format](https://github.com/coinse/autofl/tree/477190e2513b10be2b6079f6fc1ca132ab839e60/data/defects4j). Each file may also be gzip-compressed with a `.gz` suffix. TRACE matches the selected test, error and stack location, aligns method bodies by signature and token order, and constructs the body, test context and combined views for the same candidates. Without a matching failure it retains the original input.
+
 The final ordering is in `rankings.json` under `ranks.TRACE`.
 
 ## Evaluate locally

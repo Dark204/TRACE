@@ -16,6 +16,7 @@ from .classfile import read_class
 from .pointwise import make_plan, ModelRunner, query
 from .source_binding import RevisionBinder
 from .trace_head import rank_case
+from .context import with_context
 from .trace_rank import Failure
 from .ranking import producer
 
@@ -348,7 +349,7 @@ def execution(path, trigger, values):
     return history, returns
 
 
-def trace_order(test, fields, specs, scores, plans, hits, initial, events, scorer):
+def trace_order(test, fields, specs, scores, plans, hits, initial, events, scorer, context_dir=None):
     values = {e:(v["s"],v["L"]) for e,v in scores.items() if e in hits}
     if not values:
         return initial
@@ -366,6 +367,8 @@ def trace_order(test, fields, specs, scores, plans, hits, initial, events, score
             direct[host] = [r for r in rows if r["method"] in sites]
     x = Failure(test,q,values,plans,sources,history=history,observed=observed,
                 returns=direct,fallback=[e for e in initial if e not in values])
+    if context_dir is not None:
+        x = with_context(x, fields, context_dir, scorer.tokenizer)
     return rank_case(x,scorer)["order"]
 
 
@@ -379,6 +382,7 @@ def main():
     p.add_argument("--junit3",action="store_true")
     p.add_argument("--triggers",type=Path)
     p.add_argument("--trigger")
+    p.add_argument("--context-dir", type=Path, help="Optional same-revision source snippets and failure log")
     p.add_argument("--anchor-line",type=int)
     p.add_argument("--anchor-owner")
     for k in ("source-root","production-classes","test-source","unixcoder","qwen","out"):
@@ -402,7 +406,7 @@ def main():
     assert scores.keys()=={s["entity"] for s in specs}
     save(args.out/"scores.json",scores)
     initial = ranks(sorted(mapping),hits,scores)
-    order = trace_order(test,fields,specs,scores,plans,hits,initial["e"],args.out/"events.jsonl",scorer)
+    order = trace_order(test,fields,specs,scores,plans,hits,initial["e"],args.out/"events.jsonl",scorer,args.context_dir)
     save(args.out/"rankings.json",dict(bug=args.case,nD=len(hits),
                                        ranks={"TRACE":order,**initial},truth_loaded=False))
 

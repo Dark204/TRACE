@@ -46,3 +46,39 @@ def from_trace(e):
     if not m:
         return None
     return cls.replace('$', '.'), m.group(1), _desc_params(m.group(2))
+
+
+def _erase(t):
+    t = t.strip()
+    while '<' in t:
+        stripped = re.sub(r'<[^<>]*>', '', t)
+        if stripped == t:
+            raise ValueError("Invalid parameter type")
+        t = stripped
+    t = t.replace('final ', '').strip()
+    dims = t.count('[]') + (1 if t.endswith('...') else 0)
+    base = t.replace('...', '').replace('[]', '').strip()
+    return base.split('.')[-1] + '[]' * dims
+
+
+def _split_top(args):
+    parts, depth, cur = [], 0, ''
+    for ch in args:
+        depth += (ch == '<') - (ch == '>')
+        if ch == ',' and depth == 0:
+            parts.append(cur); cur = ''
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur)
+    return parts
+
+
+def from_source(s):
+    """FlexFL / AutoFL signature -> canonical key."""
+    head, args = s.split('(', 1)
+    args = args[:args.rindex(')')]
+    cls, name = head.rsplit('.', 1)
+    if name == cls.rsplit('.', 1)[-1]:
+        name = '<init>'
+    return cls, name, tuple(_erase(a) for a in _split_top(args))
